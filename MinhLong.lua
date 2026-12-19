@@ -1,4 +1,4 @@
--- MINHLONG HUD V4 | Blox Fruits hub: Farm / ESP / Teleport / Misc / Config
+-- MINHLONG HUD V4.2 | Blox Fruits hub: Farm / ESP / Teleport / Misc / Config
 -- regen: bảng SEAS khi game update đổi tên quest/mob
 
 local Players = game:GetService("Players")
@@ -87,10 +87,14 @@ loadCfg()
 
 ------------------------------------------------------------
 -- GUI ROOT (tạo sớm để ESP dùng chung)
+-- DisplayOrder cao để nằm trên popup exp của game
 ------------------------------------------------------------
 local gui = Instance.new("ScreenGui")
 gui.Name = "MinhLongHUD"
 gui.ResetOnSpawn = false
+gui.DisplayOrder = 999
+gui.IgnoreGuiInset = true
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = player:WaitForChild("PlayerGui")
 
 ------------------------------------------------------------
@@ -360,78 +364,217 @@ task.spawn(function()
 end)
 
 ------------------------------------------------------------
--- UI
+-- UI: khung ngang gọn, tab dọc bên trái, nội dung cuộn bên phải
 ------------------------------------------------------------
+local C = {
+    bg = Color3.fromRGB(13, 20, 34),
+    side = Color3.fromRGB(18, 29, 48),
+    row = Color3.fromRGB(24, 38, 60),
+    tab = Color3.fromRGB(30, 55, 85),
+    tabOn = Color3.fromRGB(20, 130, 195),
+    accent = Color3.fromRGB(45, 145, 255),
+    text = Color3.fromRGB(235, 242, 255),
+    dim = Color3.fromRGB(140, 165, 200),
+    off = Color3.fromRGB(70, 82, 100),
+    on = Color3.fromRGB(40, 200, 130),
+}
+
+local function round(o, r)
+    local c = Instance.new("UICorner", o)
+    c.CornerRadius = UDim.new(0, r or 8)
+    return c
+end
+
+local cam = workspace.CurrentCamera
+local vp = cam and cam.ViewportSize or Vector2.new(800, 400)
+local W, H = math.min(430, vp.X - 20), math.min(236, vp.Y - 20)
+
 local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(330, 390)
-main.Position = UDim2.new(.5, -165, .5, -195)
-main.BackgroundColor3 = Color3.fromRGB(13, 20, 34)
+main.Size = UDim2.fromOffset(W, H)
+main.Position = UDim2.new(0.5, -W / 2, 0, 10)
+main.BackgroundColor3 = C.bg
+main.BackgroundTransparency = 0.05
+main.Active = true
 main.Parent = gui
-Instance.new("UICorner", main).CornerRadius = UDim.new(0, 16)
-local outline = Instance.new("UIStroke", main)
-outline.Color = Color3.fromRGB(45, 145, 255)
-outline.Thickness = 2
+round(main, 12)
+local stroke = Instance.new("UIStroke", main)
+stroke.Color = C.accent
+stroke.Thickness = 1.5
+
+-- header (kéo ở đây)
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 34)
+header.BackgroundTransparency = 1
+header.Active = true
+header.Parent = main
 
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -55, 0, 55)
+title.Size = UDim2.fromOffset(120, 34)
 title.Position = UDim2.fromOffset(12, 0)
 title.BackgroundTransparency = 1
-title.Text = "MINHLONG HUD V4"
+title.Text = "MINHLONG V4.2"
+title.TextXAlignment = Enum.TextXAlignment.Left
 title.TextColor3 = Color3.fromRGB(75, 180, 255)
-title.TextSize = 22
+title.TextSize = 15
 title.Font = Enum.Font.GothamBold
-title.Parent = main
+title.Parent = header
+
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1, -190, 0, 34)
+status.Position = UDim2.fromOffset(136, 0)
+status.BackgroundTransparency = 1
+status.Text = ""
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.TextTruncate = Enum.TextTruncate.AtEnd
+status.TextColor3 = C.dim
+status.TextSize = 11
+status.Font = Enum.Font.Gotham
+status.Parent = header
 
 local close = Instance.new("TextButton")
-close.Size = UDim2.fromOffset(35, 35)
-close.Position = UDim2.new(1, -43, 0, 10)
+close.Size = UDim2.fromOffset(26, 26)
+close.Position = UDim2.new(1, -34, 0, 4)
 close.Text = "X"
+close.Font = Enum.Font.GothamBold
+close.TextSize = 13
 close.TextColor3 = Color3.new(1, 1, 1)
 close.BackgroundColor3 = Color3.fromRGB(180, 55, 65)
-close.Parent = main
-Instance.new("UICorner", close)
+close.Parent = header
+round(close, 8)
 
+-- nút tròn bật/tắt menu: chạm = bật/tắt, giữ + kéo = di chuyển
 local open = Instance.new("TextButton")
-open.Size = UDim2.fromOffset(105, 42)
-open.Position = UDim2.new(0, 12, .5, 0)
-open.Text = "MINHLONG"
+open.Size = UDim2.fromOffset(44, 44)
+open.Position = UDim2.new(0.5, W / 2 + 8, 0, 10)
+open.Text = "ML"
+open.Font = Enum.Font.GothamBold
+open.TextSize = 14
 open.TextColor3 = Color3.new(1, 1, 1)
 open.BackgroundColor3 = Color3.fromRGB(25, 110, 190)
-open.Visible = false
+open.AutoButtonColor = false
+open.Active = true
 open.Parent = gui
-Instance.new("UICorner", open)
+round(open, 22)
+local ostroke = Instance.new("UIStroke", open)
+ostroke.Color = C.accent
+ostroke.Thickness = 1.5
 
-close.MouseButton1Click:Connect(function() main.Visible = false open.Visible = true end)
-open.MouseButton1Click:Connect(function() main.Visible = true open.Visible = false end)
+local function setMenu(v)
+    main.Visible = v
+    open.BackgroundColor3 = v and Color3.fromRGB(25, 110, 190) or Color3.fromRGB(70, 82, 100)
+end
+close.MouseButton1Click:Connect(function() setMenu(false) end)
 
+-- PC: RightShift bật/tắt menu
+UIS.InputBegan:Connect(function(i, gp)
+    if gp then return end
+    if i.KeyCode == Enum.KeyCode.RightShift then setMenu(not main.Visible) end
+end)
+
+-- kéo thả dùng chung. handle = vùng bấm, target = thứ được di chuyển
+-- onTap chạy khi nhả mà chưa kéo (ngưỡng 6px)
+local function clampPos(target, x, y)
+    local v = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(800, 400)
+    local s = target.AbsoluteSize
+    return math.clamp(x, 0, math.max(0, v.X - s.X)), math.clamp(y, 0, math.max(0, v.Y - s.Y))
+end
+
+local function makeDraggable(handle, target, onTap)
+    local drag, moved, startInput, startPt, startAbs = false, false, nil, nil, nil
+    handle.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+            drag, moved = true, false
+            startInput, startPt, startAbs = i, i.Position, target.AbsolutePosition
+            i.Changed:Connect(function()
+                if i.UserInputState == Enum.UserInputState.End then
+                    drag = false
+                    if not moved and onTap then onTap() end
+                end
+            end)
+        end
+    end)
+    UIS.InputChanged:Connect(function(i)
+        if not drag then return end
+        if i == startInput or i.UserInputType == Enum.UserInputType.MouseMovement then
+            local d = i.Position - startPt
+            if d.Magnitude > 6 then moved = true end
+            if moved then
+                local x, y = clampPos(target, startAbs.X + d.X, startAbs.Y + d.Y)
+                target.Position = UDim2.fromOffset(x, y)
+            end
+        end
+    end)
+end
+
+makeDraggable(header, main)
+makeDraggable(open, open, function() setMenu(not main.Visible) end)
+do -- giữ nút trong màn hình ngay lúc đầu
+    local x, y = clampPos(open, open.AbsolutePosition.X, open.AbsolutePosition.Y)
+    open.Position = UDim2.fromOffset(x, y)
+end
+
+-- sidebar tabs
+local side = Instance.new("Frame")
+side.Size = UDim2.new(0, 86, 1, -44)
+side.Position = UDim2.fromOffset(8, 36)
+side.BackgroundColor3 = C.side
+side.Parent = main
+round(side, 10)
+local sl = Instance.new("UIListLayout", side)
+sl.Padding = UDim.new(0, 4)
+local sp = Instance.new("UIPadding", side)
+sp.PaddingTop = UDim.new(0, 4)
+sp.PaddingLeft = UDim.new(0, 4)
+sp.PaddingRight = UDim.new(0, 4)
+
+-- content
 local content = Instance.new("ScrollingFrame")
-content.Position = UDim2.fromOffset(12, 108)
-content.Size = UDim2.new(1, -24, 1, -120)
+content.Position = UDim2.fromOffset(102, 36)
+content.Size = UDim2.new(1, -110, 1, -44)
 content.BackgroundTransparency = 1
 content.BorderSizePixel = 0
-content.ScrollBarThickness = 4
+content.ScrollBarThickness = 3
 content.AutomaticCanvasSize = Enum.AutomaticSize.Y
 content.CanvasSize = UDim2.new()
 content.Parent = main
 local layout = Instance.new("UIListLayout", content)
-layout.Padding = UDim.new(0, 8)
-
-local function styleBtn(b)
-    b.Size = UDim2.new(1, -6, 0, 40)
-    b.TextColor3 = Color3.new(1, 1, 1)
-    b.Font = Enum.Font.GothamBold
-    b.TextSize = 14
-    b.Parent = content
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 10)
-end
+layout.Padding = UDim.new(0, 6)
 
 local function makeToggle(name, key, cb)
     local b = Instance.new("TextButton")
-    styleBtn(b)
+    b.Size = UDim2.new(1, -6, 0, 34)
+    b.BackgroundColor3 = C.row
+    b.Text = ""
+    b.AutoButtonColor = true
+    b.Parent = content
+    round(b, 8)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -60, 1, 0)
+    lbl.Position = UDim2.fromOffset(10, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = name
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextColor3 = C.text
+    lbl.TextSize = 13
+    lbl.Font = Enum.Font.GothamBold
+    lbl.Parent = b
+
+    local pill = Instance.new("Frame")
+    pill.Size = UDim2.fromOffset(38, 20)
+    pill.Position = UDim2.new(1, -46, 0.5, -10)
+    pill.Parent = b
+    round(pill, 10)
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.fromOffset(16, 16)
+    knob.BackgroundColor3 = Color3.new(1, 1, 1)
+    knob.Parent = pill
+    round(knob, 8)
+
     local function paint()
         local on = State[key]
-        b.Text = name .. (on and " : ON" or " : OFF")
-        b.BackgroundColor3 = on and Color3.fromRGB(20, 130, 195) or Color3.fromRGB(30, 55, 82)
+        pill.BackgroundColor3 = on and C.on or C.off
+        knob.Position = on and UDim2.fromOffset(20, 2) or UDim2.fromOffset(2, 2)
     end
     paint()
     b.MouseButton1Click:Connect(function()
@@ -443,17 +586,28 @@ end
 
 local function makeAction(name, fn)
     local b = Instance.new("TextButton")
-    styleBtn(b)
+    b.Size = UDim2.new(1, -6, 0, 34)
+    b.BackgroundColor3 = C.tab
     b.Text = name
-    b.BackgroundColor3 = Color3.fromRGB(30, 65, 100)
+    b.TextColor3 = C.text
+    b.TextSize = 13
+    b.Font = Enum.Font.GothamBold
+    b.Parent = content
+    round(b, 8)
     b.MouseButton1Click:Connect(fn)
 end
 
+local tabBtns = {}
 local showTab
 showTab = function(tab)
     for _, v in ipairs(content:GetChildren()) do
         if not v:IsA("UIListLayout") then v:Destroy() end
     end
+    content.CanvasPosition = Vector2.new()
+    for name, b in pairs(tabBtns) do
+        b.BackgroundColor3 = (name == tab) and C.tabOn or C.tab
+    end
+
     if tab == "Farm" then
         makeToggle("Auto Farm Level", "Farm")
         makeToggle("Fast Attack", "Fast")
@@ -498,39 +652,29 @@ showTab = function(tab)
     end
 end
 
-local tabs = {"Farm", "ESP", "Teleport", "Misc", "Config"}
-for i, tab in ipairs(tabs) do
+for _, tab in ipairs({"Farm", "ESP", "Teleport", "Misc", "Config"}) do
     local b = Instance.new("TextButton")
-    b.Size = UDim2.fromOffset(58, 32)
-    b.Position = UDim2.fromOffset(10 + (i - 1) * 63, 65)
+    b.Size = UDim2.new(1, 0, 0, 30)
     b.Text = tab
-    b.TextSize = 11
+    b.TextSize = 12
     b.Font = Enum.Font.GothamBold
-    b.TextColor3 = Color3.new(1, 1, 1)
-    b.BackgroundColor3 = Color3.fromRGB(30, 65, 100)
-    b.Parent = main
-    Instance.new("UICorner", b)
+    b.TextColor3 = C.text
+    b.BackgroundColor3 = C.tab
+    b.Parent = side
+    round(b, 8)
+    tabBtns[tab] = b
     b.MouseButton1Click:Connect(function() showTab(tab) end)
 end
 
--- drag
-local dragging, dragStart, startPos
-title.InputBegan:Connect(function(i)
-    if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
-        dragging, dragStart, startPos = true, i.Position, main.Position
-    end
-end)
-UIS.InputChanged:Connect(function(i)
-    if dragging and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseMovement) then
-        local d = i.Position - dragStart
-        main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-    end
-end)
-UIS.InputEnded:Connect(function(i)
-    if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
-        dragging = false
+-- status: level hiện tại + mob đang farm
+task.spawn(function()
+    while true do
+        task.wait(1)
+        local lv = getLevel()
+        status.Text = "Lv " .. lv .. " > " .. getEntry(lv)[2]
     end
 end)
 
 showTab("Farm")
-print("MINHLONG HUD V4 LOADED | sea table:", SEAS[game.PlaceId] and "ok" or "unknown PlaceId -> Sea1")
+setMenu(true)
+print("MINHLONG HUD V4.2 LOADED | sea table:", SEAS[game.PlaceId] and "ok" or "unknown PlaceId -> Sea1")

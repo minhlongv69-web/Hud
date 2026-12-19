@@ -1,4 +1,4 @@
--- MINHLONG HUD V4.2 | Blox Fruits hub: Farm / ESP / Teleport / Misc / Config
+-- MINHLONG HUD V4.3 | Blox Fruits hub: Farm / ESP / Teleport / Misc / Config
 -- regen: bảng SEAS khi game update đổi tên quest/mob
 
 local Players = game:GetService("Players")
@@ -58,17 +58,26 @@ local SEAS = {
 }
 local QUESTS = SEAS[game.PlaceId] or SEAS[2753915549]
 
-------------------------------------------------------------
--- STATE + CONFIG (JSON qua writefile, bỏ qua nếu executor không hỗ trợ)
-------------------------------------------------------------
+-- FILL (tùy chọn): vị trí dự phòng khi game không có spawn part cho mob đó
+-- lấy toạ độ: đứng ở đảo, chạy: print(game.Players.LocalPlayer.Character.HumanoidRootPart.Position)
+local ISLAND_POS = {
+    -- ["Monkey"] = Vector3.new(0, 0, 0),
+}
+-- FILL (tùy chọn): vị trí NPC nhận quest, key = tên quest (cột 3 trong SEAS)
+local QUEST_NPC = {
+    -- ["JungleQuest"] = Vector3.new(0, 0, 0),
+}
+
+-- STATE + CONFIG
 local CFG_FILE = "MinhLongHUD.json"
 local State = {
-    Farm=false, Fast=false, Attack=false, Quest=true, Fly=false,
+    Farm=false, Fast=false, Attack=false, Quest=true, Fly=false, AutoIsland=true,
     ESPPlayer=false, ESPFruit=false, ESPChest=false,
     Speed=false, InfJump=false, AFK=true,
 }
 local FARM_SPEED, HOVER_Y, FAST_RANGE, WALK_SPEED = 250, 15, 60, 80
 local tpBusy = false
+local farmNote = ""
 
 local function saveCfg()
     pcall(function() writefile(CFG_FILE, HttpService:JSONEncode(State)) end)
@@ -85,10 +94,7 @@ local function loadCfg()
 end
 loadCfg()
 
-------------------------------------------------------------
--- GUI ROOT (tạo sớm để ESP dùng chung)
--- DisplayOrder cao để nằm trên popup exp của game
-------------------------------------------------------------
+-- GUI ROOT (DisplayOrder cao để nằm trên popup exp của game)
 local gui = Instance.new("ScreenGui")
 gui.Name = "MinhLongHUD"
 gui.ResetOnSpawn = false
@@ -97,9 +103,7 @@ gui.IgnoreGuiInset = true
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = player:WaitForChild("PlayerGui")
 
-------------------------------------------------------------
 -- HELPERS
-------------------------------------------------------------
 local function getRoot()
     local c = player.Character
     return c and c:FindFirstChild("HumanoidRootPart"), c
@@ -121,6 +125,9 @@ end
 local function startQuest(e)
     pcall(function() RS.Remotes.CommF_:InvokeServer("StartQuest", e[3], e[4]) end)
 end
+local function abandonQuest() -- chưa verify tên remote
+    pcall(function() RS.Remotes.CommF_:InvokeServer("AbandonQuest") end)
+end
 local function alive(m)
     local h = m:FindFirstChildOfClass("Humanoid")
     return h and h.Health > 0 and m:FindFirstChild("HumanoidRootPart")
@@ -137,13 +144,23 @@ local function nearestMob(name, root)
     end
     return best
 end
-local function findSpawn(name)
+-- CFrame spawn gần nhất của mob; không có thì ISLAND_POS; không có nữa thì nil
+local function findSpawn(name, root)
     local wo = workspace:FindFirstChild("_WorldOrigin")
     local sp = wo and wo:FindFirstChild("EnemySpawns")
-    if not sp then return end
-    for _, p in ipairs(sp:GetChildren()) do
-        if p:IsA("BasePart") and p.Name:find(name, 1, true) then return p end
+    local best, bd = nil, math.huge
+    if sp then
+        local key = name:lower()
+        for _, p in ipairs(sp:GetChildren()) do
+            if p:IsA("BasePart") and p.Name:lower():find(key, 1, true) then
+                local d = (p.Position - root.Position).Magnitude
+                if d < bd then best, bd = p, d end
+            end
+        end
     end
+    if best then return best.CFrame end
+    local pos = ISLAND_POS[name]
+    return pos and CFrame.new(pos) or nil
 end
 local function equipMelee()
     local _, char = getRoot()
@@ -182,9 +199,7 @@ local function tp(cf)
     end)
 end
 
-------------------------------------------------------------
 -- NOCLIP / SPEED / INF JUMP / ANTI AFK
-------------------------------------------------------------
 RunService.Stepped:Connect(function()
     if not (State.Farm or tpBusy) then return end
     local root, char = getRoot()
@@ -215,10 +230,8 @@ player.Idled:Connect(function()
     VirtualUser:ClickButton2(Vector2.new())
 end)
 
-------------------------------------------------------------
 -- FAST ATTACK: RS.Modules.Net RE/RegisterAttack + RE/RegisterHit
 -- args RegisterHit đổi theo update -> pcall + fallback Activate
-------------------------------------------------------------
 local RegAttack, RegHit
 task.spawn(function()
     pcall(function()
@@ -269,22 +282,57 @@ task.spawn(function()
     end
 end)
 
-------------------------------------------------------------
--- AUTO FARM LEVEL
-------------------------------------------------------------
+-- AUTO FARM LEVEL + AUTO NEXT ISLAND
+-- đủ level cho dòng quest kế tiếp -> bỏ quest cũ, bay tới spawn mob mới, nhận quest, farm
 task.spawn(function()
+    local curEntry
     while true do
         task.wait(0.1)
-        if not State.Farm then continue end
+        if not State.Farm then
+            curEntry, farmNote = nil, ""
+            continue
+        end
         local root = getRoot()
         if not root then continue end
+
         local e = getEntry(getLevel())
-        if State.Quest and not questActive() then
+        if curEntry and e ~= curEntry and not State.AutoIsland then e = curEntry end
+
+        if e ~= curEntry then -- chuyển sang quest/đảo mới
+            farmNote = "-> " .. e[2]
+            if State.Quest and questActive() then
+                abandonQuest()
+                task.wait(0.3)
+            end
+            local npc = QUEST_NPC[e[3]]
+            local dest
+            if npc then
+                dest = CFrame.new(npc + Vector3.new(0, 5, 0))
+            else
+                local sp = findSpawn(e[2], root)
+                dest = sp and sp * CFrame.new(0, HOVER_Y, 0)
+            end
+            if dest then goTo(dest) end
+            if not State.Farm then continue end
+            curEntry = e
+            if State.Quest then
+                startQuest(e)
+                task.wait(0.4)
+            end
+        end
+
+        if State.Quest and not questActive() then -- quest xong thì nhận lại
+            local npc = QUEST_NPC[e[3]]
+            if npc then goTo(CFrame.new(npc + Vector3.new(0, 5, 0))) end
             startQuest(e)
             task.wait(0.4)
         end
-        local mob = nearestMob(e[2], root)
+
+        local r = getRoot()
+        if not r then continue end
+        local mob = nearestMob(e[2], r)
         if mob then
+            farmNote = "farming"
             while State.Farm and alive(mob) do
                 local mr = mob.HumanoidRootPart
                 local cf = mr.CFrame * (State.Fly and CFrame.new(0, HOVER_Y, 0) or CFrame.new(0, 0, 5))
@@ -293,15 +341,19 @@ task.spawn(function()
                 task.wait()
             end
         else
-            local sp = findSpawn(e[2])
-            if sp then goTo(sp.CFrame * CFrame.new(0, HOVER_Y, 0)) end
+            local dest = findSpawn(e[2], r)
+            if dest then
+                farmNote = "wait spawn"
+                goTo(dest * CFrame.new(0, HOVER_Y, 0))
+            else
+                farmNote = "no spawn: fill ISLAND_POS"
+                task.wait(1)
+            end
         end
     end
 end)
 
-------------------------------------------------------------
 -- ESP (BillboardGui, quét 0.5s/lần)
-------------------------------------------------------------
 local esp = {}
 local function tag(inst, part, text, color)
     local b = esp[inst]
@@ -363,9 +415,7 @@ task.spawn(function()
     end
 end)
 
-------------------------------------------------------------
 -- UI: khung ngang gọn, tab dọc bên trái, nội dung cuộn bên phải
-------------------------------------------------------------
 local C = {
     bg = Color3.fromRGB(13, 20, 34),
     side = Color3.fromRGB(18, 29, 48),
@@ -401,8 +451,7 @@ local stroke = Instance.new("UIStroke", main)
 stroke.Color = C.accent
 stroke.Thickness = 1.5
 
--- header (kéo ở đây)
-local header = Instance.new("Frame")
+local header = Instance.new("Frame") -- kéo ở đây
 header.Size = UDim2.new(1, 0, 0, 34)
 header.BackgroundTransparency = 1
 header.Active = true
@@ -412,7 +461,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.fromOffset(120, 34)
 title.Position = UDim2.fromOffset(12, 0)
 title.BackgroundTransparency = 1
-title.Text = "MINHLONG V4.2"
+title.Text = "MINHLONG V4.3"
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.TextColor3 = Color3.fromRGB(75, 180, 255)
 title.TextSize = 15
@@ -465,14 +514,12 @@ local function setMenu(v)
 end
 close.MouseButton1Click:Connect(function() setMenu(false) end)
 
--- PC: RightShift bật/tắt menu
-UIS.InputBegan:Connect(function(i, gp)
+UIS.InputBegan:Connect(function(i, gp) -- PC: RightShift bật/tắt menu
     if gp then return end
     if i.KeyCode == Enum.KeyCode.RightShift then setMenu(not main.Visible) end
 end)
 
--- kéo thả dùng chung. handle = vùng bấm, target = thứ được di chuyển
--- onTap chạy khi nhả mà chưa kéo (ngưỡng 6px)
+-- kéo thả: handle = vùng bấm, target = thứ di chuyển, onTap chạy khi nhả mà chưa kéo (ngưỡng 6px)
 local function clampPos(target, x, y)
     local v = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(800, 400)
     local s = target.AbsoluteSize
@@ -508,12 +555,11 @@ end
 
 makeDraggable(header, main)
 makeDraggable(open, open, function() setMenu(not main.Visible) end)
-do -- giữ nút trong màn hình ngay lúc đầu
+do
     local x, y = clampPos(open, open.AbsolutePosition.X, open.AbsolutePosition.Y)
     open.Position = UDim2.fromOffset(x, y)
 end
 
--- sidebar tabs
 local side = Instance.new("Frame")
 side.Size = UDim2.new(0, 86, 1, -44)
 side.Position = UDim2.fromOffset(8, 36)
@@ -527,7 +573,6 @@ sp.PaddingTop = UDim.new(0, 4)
 sp.PaddingLeft = UDim.new(0, 4)
 sp.PaddingRight = UDim.new(0, 4)
 
--- content
 local content = Instance.new("ScrollingFrame")
 content.Position = UDim2.fromOffset(102, 36)
 content.Size = UDim2.new(1, -110, 1, -44)
@@ -545,7 +590,6 @@ local function makeToggle(name, key, cb)
     b.Size = UDim2.new(1, -6, 0, 34)
     b.BackgroundColor3 = C.row
     b.Text = ""
-    b.AutoButtonColor = true
     b.Parent = content
     round(b, 8)
 
@@ -610,9 +654,10 @@ showTab = function(tab)
 
     if tab == "Farm" then
         makeToggle("Auto Farm Level", "Farm")
+        makeToggle("Auto Next Island", "AutoIsland")
+        makeToggle("Auto Quest", "Quest")
         makeToggle("Fast Attack", "Fast")
         makeToggle("Auto Attack", "Attack")
-        makeToggle("Auto Quest", "Quest")
         makeToggle("Fly Above Mob", "Fly")
     elseif tab == "ESP" then
         makeToggle("ESP Player", "ESPPlayer")
@@ -666,15 +711,15 @@ for _, tab in ipairs({"Farm", "ESP", "Teleport", "Misc", "Config"}) do
     b.MouseButton1Click:Connect(function() showTab(tab) end)
 end
 
--- status: level hiện tại + mob đang farm
+-- header: level + mob + trạng thái farm
 task.spawn(function()
     while true do
         task.wait(1)
         local lv = getLevel()
-        status.Text = "Lv " .. lv .. " > " .. getEntry(lv)[2]
+        status.Text = "Lv " .. lv .. " > " .. getEntry(lv)[2] .. (farmNote ~= "" and (" | " .. farmNote) or "")
     end
 end)
 
 showTab("Farm")
 setMenu(true)
-print("MINHLONG HUD V4.2 LOADED | sea table:", SEAS[game.PlaceId] and "ok" or "unknown PlaceId -> Sea1")
+print("MINHLONG HUD V4.3 LOADED | sea table:", SEAS[game.PlaceId] and "ok" or "unknown PlaceId -> Sea1")

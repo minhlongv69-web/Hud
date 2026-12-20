@@ -1,5 +1,5 @@
--- MINHLONG HUD V4.4 | Blox Fruits hub: Farm / ESP / Teleport / Misc / Config
--- regen: bảng SEAS khi game update đổi tên quest/mob
+-- MINHLONG HUD V4.5 | Blox Fruits hub: Farm / ESP / Teleport / Misc / Config / Debug
+-- bảng quest lấy từ game (ReplicatedStorage.Quests), SEAS là dự phòng
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
@@ -56,13 +56,18 @@ local SEAS = {
  {2525,"Serpent Hunter","TikiQuest3",1},{2550,"Skull Slayer","TikiQuest3",2},
 },
 }
-local QUESTS = SEAS[game.PlaceId] or SEAS[2753915549]
+local BUILTIN = SEAS[game.PlaceId] or SEAS[2753915549]
+local SEA_LO, SEA_HI = 0, 699
+if game.PlaceId == 4442272183 then SEA_LO, SEA_HI = 700, 1499
+elseif game.PlaceId == 7449423635 then SEA_LO, SEA_HI = 1500, 99999 end
 
--- FILL (tùy chọn): vị trí mob gõ tay. Dễ hơn: dùng nút "Save Spot Here" trong game
+-- vị trí mob lấy từ script khác (Sea 1, khớp 2 nguồn). Thêm tay: ["Tên mob"] = Vector3.new(x, y, z)
 local ISLAND_POS = {
-    -- ["Living Zombie"] = Vector3.new(0, 0, 0),
+    ["Bandit"] = Vector3.new(1045.96, 27.0, 1560.82),
+    ["Monkey"] = Vector3.new(-1448.52, 67.85, 11.47),
+    ["Pirate"] = Vector3.new(-1103.51, 13.75, 3896.09),
 }
--- FILL (tùy chọn): vị trí NPC nhận quest, key = tên quest (cột 3 trong SEAS)
+-- FILL (tùy chọn): vị trí NPC nhận quest, key = tên quest
 local QUEST_NPC = {
     -- ["HauntedQuest1"] = Vector3.new(0, 0, 0),
 }
@@ -71,14 +76,16 @@ local QUEST_NPC = {
 local CFG_FILE = "MinhLongHUD.json"
 local SPOT_FILE = "MinhLongSpots.json"
 local State = {
-    Farm=false, Fast=false, Attack=false, Quest=true, Fly=false, AutoIsland=true,
+    Farm=false, Fast=false, Attack=false, Quest=true, Fly=false, AutoIsland=true, GameQuests=true,
     ESPPlayer=false, ESPFruit=false, ESPChest=false,
     Speed=false, InfJump=false, AFK=true,
 }
 local FARM_SPEED, HOVER_Y, FAST_RANGE, WALK_SPEED = 250, 15, 60, 80
 local tpBusy = false
 local farmNote = ""
-local Spots = {} -- [tên mob] = Vector3, lưu bằng nút Save Spot Here
+local Spots = {} -- [seaTag .. tên mob] = Vector3 (tự học + nút Save Spot Here)
+local SEA_TAG = tostring(game.PlaceId) .. "|"
+local function spotKey(n) return SEA_TAG .. n end
 
 local function saveCfg()
     pcall(function() writefile(CFG_FILE, HttpService:JSONEncode(State)) end)
@@ -110,6 +117,38 @@ pcall(function()
     end
 end)
 
+-- bảng quest đọc từ game; cấu trúc ReplicatedStorage.Quests theo trí nhớ, chưa verify
+local function buildGameQuests()
+    local list = {}
+    pcall(function()
+        local Q = require(RS:WaitForChild("Quests", 3))
+        for qname, tiers in pairs(Q) do
+            if type(qname) == "string" and type(tiers) == "table" then
+                for idx, d in pairs(tiers) do
+                    local lv = type(d) == "table" and tonumber(d.LevelReq)
+                    if lv and lv >= SEA_LO and lv <= SEA_HI and type(d.Task) == "table" then
+                        local mob, n, kills = nil, 0, 0
+                        for k, v in pairs(d.Task) do mob, n, kills = k, n + 1, tonumber(v) or 0 end
+                        if n == 1 and type(mob) == "string" and kills >= 3 then
+                            list[#list + 1] = {lv, mob, qname, idx}
+                        end
+                    end
+                end
+            end
+        end
+    end)
+    pcall(function()
+        table.sort(list, function(a, b)
+            if a[1] ~= b[1] then return a[1] < b[1] end
+            if a[3] ~= b[3] then return a[3] < b[3] end
+            return tostring(a[4]) < tostring(b[4])
+        end)
+    end)
+    return list
+end
+local GAMEQ = {}
+task.spawn(function() GAMEQ = buildGameQuests() end)
+
 -- GUI ROOT (DisplayOrder cao để nằm trên popup exp của game)
 local gui = Instance.new("ScreenGui")
 gui.Name = "MinhLongHUD"
@@ -129,9 +168,13 @@ local function getLevel()
     local l = d and d:FindFirstChild("Level")
     return l and l.Value or 1
 end
+local function questList()
+    return (State.GameQuests and #GAMEQ >= 8) and GAMEQ or BUILTIN
+end
 local function getEntry(level)
-    local pick = QUESTS[1]
-    for _, q in ipairs(QUESTS) do if level >= q[1] then pick = q end end
+    local list = questList()
+    local pick = list[1]
+    for _, q in ipairs(list) do if level >= q[1] then pick = q end end
     return pick
 end
 local function questActive()
@@ -169,13 +212,15 @@ local function nearestMob(name, root)
     return best
 end
 
--- vị trí mob: Spots (tự lưu) > ISLAND_POS > EnemySpawns (khớp đúng tên trước, khớp lỏng sau)
+-- vị trí mob: Spots (tự học/tự lưu) > ISLAND_POS > EnemySpawns (khớp đúng tên trước, khớp lỏng sau)
 local function findSpawn(name, root)
-    local pos = Spots[name] or ISLAND_POS[name]
-    if pos then return CFrame.new(pos) end
+    local pos = Spots[spotKey(name)]
+    if pos then return CFrame.new(pos), "saved" end
+    pos = ISLAND_POS[name]
+    if pos then return CFrame.new(pos), "ISLAND_POS" end
     local wo = workspace:FindFirstChild("_WorldOrigin")
     local sp = wo and wo:FindFirstChild("EnemySpawns")
-    if not sp then return nil end
+    if not sp then return nil, "no EnemySpawns folder" end
     local key = name:lower()
     local pat = "^" .. key:gsub("%p", "%%%0") .. "[^%a]"
     local best, bt, bd = nil, 4, math.huge
@@ -189,11 +234,12 @@ local function findSpawn(name, root)
             end
         end
     end
-    return best and best.CFrame or nil
+    if best then return best.CFrame, "EnemySpawns:" .. best.Name end
+    return nil, "none"
 end
 
 local warned = {}
-local function dumpSpawns(name) -- in tên spawn mẫu ra console để biết game đặt tên kiểu gì
+local function dumpSpawns(name) -- in tên spawn mẫu ra console
     if warned[name] then return end
     warned[name] = true
     local wo = workspace:FindFirstChild("_WorldOrigin")
@@ -246,6 +292,48 @@ local function tp(cf)
         goTo(cf + Vector3.new(0, 10, 0), true)
         tpBusy = false
     end)
+end
+
+-- DEBUG: thông tin để chụp màn hình / copy
+local function fmt(v) return string.format("%.0f, %.0f, %.0f", v.X, v.Y, v.Z) end
+local function debugLines()
+    local L = {}
+    local lv = getLevel()
+    local e = getEntry(lv)
+    local root = getRoot()
+    local useGame = State.GameQuests and #GAMEQ >= 8
+    L[#L + 1] = "place " .. game.PlaceId .. " | builtin " .. (SEAS[game.PlaceId] and "ok" or "unknown")
+    L[#L + 1] = "Lv " .. lv .. " | quests " .. (useGame and ("game " .. #GAMEQ) or ("builtin " .. #BUILTIN))
+    L[#L + 1] = "entry " .. e[2] .. " / " .. e[3] .. " #" .. tostring(e[4])
+    local okT, title = pcall(function() return player.PlayerGui.Main.Quest.Container.QuestTitle.Title.Text end)
+    L[#L + 1] = "quest ui: active=" .. tostring(questActive()) .. " title=" .. (okT and tostring(title) or "n/a")
+    if root then
+        local cf, src = findSpawn(e[2], root)
+        L[#L + 1] = "spot: " .. tostring(src) .. (cf and (" @ " .. fmt(cf.Position)) or "")
+    end
+    local wo = workspace:FindFirstChild("_WorldOrigin")
+    local spf = wo and wo:FindFirstChild("EnemySpawns")
+    if spf then
+        local n, names = 0, {}
+        for _, p in ipairs(spf:GetDescendants()) do
+            n += 1
+            if n <= 6 then names[#names + 1] = p.Name end
+        end
+        L[#L + 1] = "EnemySpawns " .. n .. ": " .. table.concat(names, " | ")
+    else
+        L[#L + 1] = "EnemySpawns: not found"
+    end
+    local ef = workspace:FindFirstChild("Enemies")
+    if ef then
+        local kids = ef:GetChildren()
+        local names = {}
+        for i = 1, math.min(4, #kids) do names[i] = kids[i].Name end
+        L[#L + 1] = "Enemies " .. #kids .. ": " .. table.concat(names, " | ")
+    else
+        L[#L + 1] = "Enemies: not found"
+    end
+    L[#L + 1] = "note: " .. (farmNote ~= "" and farmNote or "-")
+    return L
 end
 
 -- NOCLIP / SPEED / INF JUMP / ANTI AFK
@@ -399,10 +487,33 @@ task.spawn(function()
                 farmNote = "wait spawn"
                 goTo(dest * CFrame.new(0, HOVER_Y, 0))
             else
-                farmNote = "no spawn: Save Spot Here"
+                farmNote = "no spawn: see Debug tab"
                 dumpSpawns(e[2])
                 task.wait(1)
             end
+        end
+    end
+end)
+
+-- TỰ HỌC vị trí mob: thấy mob nào trong workspace.Enemies thì lưu vị trí (theo từng Sea)
+task.spawn(function()
+    local dirty, last = false, 0
+    while true do
+        task.wait(1)
+        local f = workspace:FindFirstChild("Enemies")
+        if f then
+            for _, m in ipairs(f:GetChildren()) do
+                local hrp = m:FindFirstChild("HumanoidRootPart")
+                local k = spotKey(m.Name)
+                if hrp and not Spots[k] then
+                    Spots[k] = hrp.Position
+                    dirty = true
+                end
+            end
+        end
+        if dirty and os.clock() - last > 20 then
+            saveSpots()
+            dirty, last = false, os.clock()
         end
     end
 end)
@@ -515,7 +626,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.fromOffset(120, 34)
 title.Position = UDim2.fromOffset(12, 0)
 title.BackgroundTransparency = 1
-title.Text = "MINHLONG V4.4"
+title.Text = "MINHLONG V4.5"
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.TextColor3 = Color3.fromRGB(75, 180, 255)
 title.TextSize = 15
@@ -621,7 +732,7 @@ side.BackgroundColor3 = C.side
 side.Parent = main
 round(side, 10)
 local sl = Instance.new("UIListLayout", side)
-sl.Padding = UDim.new(0, 4)
+sl.Padding = UDim.new(0, 3)
 local sp = Instance.new("UIPadding", side)
 sp.PaddingTop = UDim.new(0, 4)
 sp.PaddingLeft = UDim.new(0, 4)
@@ -638,9 +749,15 @@ content.CanvasSize = UDim2.new()
 content.Parent = main
 local layout = Instance.new("UIListLayout", content)
 layout.Padding = UDim.new(0, 6)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+
+local order = 0
+local tabToken = 0
 
 local function makeToggle(name, key, cb)
     local b = Instance.new("TextButton")
+    order += 1
+    b.LayoutOrder = order
     b.Size = UDim2.new(1, -6, 0, 34)
     b.BackgroundColor3 = C.row
     b.Text = ""
@@ -684,6 +801,8 @@ end
 
 local function makeAction(name, fn)
     local b = Instance.new("TextButton")
+    order += 1
+    b.LayoutOrder = order
     b.Size = UDim2.new(1, -6, 0, 34)
     b.BackgroundColor3 = C.tab
     b.Text = name
@@ -698,6 +817,9 @@ end
 local tabBtns = {}
 local showTab
 showTab = function(tab)
+    tabToken += 1
+    local token = tabToken
+    order = 0
     for _, v in ipairs(content:GetChildren()) do
         if not v:IsA("UIListLayout") then v:Destroy() end
     end
@@ -722,7 +844,7 @@ showTab = function(tab)
                 farmNote = "fly -> " .. e[2]
                 tp(cf * CFrame.new(0, HOVER_Y, 0))
             else
-                farmNote = "no spawn: Save Spot Here"
+                farmNote = "no spawn: see Debug tab"
                 dumpSpawns(e[2])
             end
         end)
@@ -730,7 +852,7 @@ showTab = function(tab)
             local r = getRoot()
             if not r then return end
             local e = getEntry(getLevel())
-            Spots[e[2]] = r.Position
+            Spots[spotKey(e[2])] = r.Position
             saveSpots()
             farmNote = "saved spot: " .. e[2]
         end)
@@ -767,14 +889,41 @@ showTab = function(tab)
         makeToggle("Infinite Jump", "InfJump")
         makeToggle("Anti AFK", "AFK")
     elseif tab == "Config" then
+        makeToggle("Game Quest Table", "GameQuests")
         makeAction("Save Config", saveCfg)
         makeAction("Load Config", function() loadCfg() showTab("Config") end)
+    elseif tab == "Debug" then
+        local lbl = Instance.new("TextLabel")
+        order += 1
+        lbl.LayoutOrder = order
+        lbl.Size = UDim2.new(1, -6, 0, 0)
+        lbl.AutomaticSize = Enum.AutomaticSize.Y
+        lbl.BackgroundTransparency = 1
+        lbl.TextWrapped = true
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.TextYAlignment = Enum.TextYAlignment.Top
+        lbl.Font = Enum.Font.Code
+        lbl.TextSize = 11
+        lbl.TextColor3 = C.text
+        lbl.Text = "..."
+        lbl.Parent = content
+        makeAction("Copy Debug", function()
+            local ok = pcall(function() setclipboard(table.concat(debugLines(), "\n")) end)
+            farmNote = ok and "debug copied" or "no setclipboard"
+        end)
+        task.spawn(function()
+            while tabToken == token do
+                local ok, txt = pcall(function() return table.concat(debugLines(), "\n") end)
+                lbl.Text = ok and txt or ("debug error: " .. tostring(txt))
+                task.wait(1)
+            end
+        end)
     end
 end
 
-for _, tab in ipairs({"Farm", "ESP", "Teleport", "Misc", "Config"}) do
+for _, tab in ipairs({"Farm", "ESP", "Teleport", "Misc", "Config", "Debug"}) do
     local b = Instance.new("TextButton")
-    b.Size = UDim2.new(1, 0, 0, 30)
+    b.Size = UDim2.new(1, 0, 0, 26)
     b.Text = tab
     b.TextSize = 12
     b.Font = Enum.Font.GothamBold
@@ -797,4 +946,4 @@ end)
 
 showTab("Farm")
 setMenu(true)
-print("MINHLONG HUD V4.4 LOADED | sea table:", SEAS[game.PlaceId] and "ok" or "unknown PlaceId -> Sea1")
+print("MINHLONG HUD V4.5 LOADED | place:", game.PlaceId, "| builtin table:", SEAS[game.PlaceId] and "ok" or "unknown")

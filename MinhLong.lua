@@ -1,4 +1,4 @@
--- MINHLONG HUD V4.3 | Blox Fruits hub: Farm / ESP / Teleport / Misc / Config
+-- MINHLONG HUD V4.4 | Blox Fruits hub: Farm / ESP / Teleport / Misc / Config
 -- regen: bảng SEAS khi game update đổi tên quest/mob
 
 local Players = game:GetService("Players")
@@ -58,18 +58,18 @@ local SEAS = {
 }
 local QUESTS = SEAS[game.PlaceId] or SEAS[2753915549]
 
--- FILL (tùy chọn): vị trí dự phòng khi game không có spawn part cho mob đó
--- lấy toạ độ: đứng ở đảo, chạy: print(game.Players.LocalPlayer.Character.HumanoidRootPart.Position)
+-- FILL (tùy chọn): vị trí mob gõ tay. Dễ hơn: dùng nút "Save Spot Here" trong game
 local ISLAND_POS = {
-    -- ["Monkey"] = Vector3.new(0, 0, 0),
+    -- ["Living Zombie"] = Vector3.new(0, 0, 0),
 }
 -- FILL (tùy chọn): vị trí NPC nhận quest, key = tên quest (cột 3 trong SEAS)
 local QUEST_NPC = {
-    -- ["JungleQuest"] = Vector3.new(0, 0, 0),
+    -- ["HauntedQuest1"] = Vector3.new(0, 0, 0),
 }
 
 -- STATE + CONFIG
 local CFG_FILE = "MinhLongHUD.json"
+local SPOT_FILE = "MinhLongSpots.json"
 local State = {
     Farm=false, Fast=false, Attack=false, Quest=true, Fly=false, AutoIsland=true,
     ESPPlayer=false, ESPFruit=false, ESPChest=false,
@@ -78,6 +78,7 @@ local State = {
 local FARM_SPEED, HOVER_Y, FAST_RANGE, WALK_SPEED = 250, 15, 60, 80
 local tpBusy = false
 local farmNote = ""
+local Spots = {} -- [tên mob] = Vector3, lưu bằng nút Save Spot Here
 
 local function saveCfg()
     pcall(function() writefile(CFG_FILE, HttpService:JSONEncode(State)) end)
@@ -93,6 +94,21 @@ local function loadCfg()
     State.Farm = false -- không tự chạy farm khi vừa load
 end
 loadCfg()
+
+local function saveSpots()
+    pcall(function()
+        local out = {}
+        for k, v in pairs(Spots) do out[k] = {v.X, v.Y, v.Z} end
+        writefile(SPOT_FILE, HttpService:JSONEncode(out))
+    end)
+end
+pcall(function()
+    if isfile(SPOT_FILE) then
+        for k, t in pairs(HttpService:JSONDecode(readfile(SPOT_FILE))) do
+            Spots[k] = Vector3.new(t[1], t[2], t[3])
+        end
+    end
+end)
 
 -- GUI ROOT (DisplayOrder cao để nằm trên popup exp của game)
 local gui = Instance.new("ScreenGui")
@@ -122,10 +138,18 @@ local function questActive()
     local ok, v = pcall(function() return player.PlayerGui.Main.Quest.Visible end)
     return ok and v
 end
+-- tiêu đề quest đang hiện; đường dẫn theo trí nhớ, chưa verify
+local function questMatches(mob)
+    local ok, t = pcall(function()
+        return player.PlayerGui.Main.Quest.Container.QuestTitle.Title.Text
+    end)
+    if not ok or type(t) ~= "string" then return true end -- không đọc được thì coi như khớp
+    return t:lower():find(mob:lower(), 1, true) ~= nil
+end
 local function startQuest(e)
     pcall(function() RS.Remotes.CommF_:InvokeServer("StartQuest", e[3], e[4]) end)
 end
-local function abandonQuest() -- chưa verify tên remote
+local function abandonQuest() -- tên remote theo trí nhớ, chưa verify
     pcall(function() RS.Remotes.CommF_:InvokeServer("AbandonQuest") end)
 end
 local function alive(m)
@@ -144,24 +168,45 @@ local function nearestMob(name, root)
     end
     return best
 end
--- CFrame spawn gần nhất của mob; không có thì ISLAND_POS; không có nữa thì nil
+
+-- vị trí mob: Spots (tự lưu) > ISLAND_POS > EnemySpawns (khớp đúng tên trước, khớp lỏng sau)
 local function findSpawn(name, root)
+    local pos = Spots[name] or ISLAND_POS[name]
+    if pos then return CFrame.new(pos) end
     local wo = workspace:FindFirstChild("_WorldOrigin")
     local sp = wo and wo:FindFirstChild("EnemySpawns")
-    local best, bd = nil, math.huge
-    if sp then
-        local key = name:lower()
-        for _, p in ipairs(sp:GetChildren()) do
-            if p:IsA("BasePart") and p.Name:lower():find(key, 1, true) then
+    if not sp then return nil end
+    local key = name:lower()
+    local pat = "^" .. key:gsub("%p", "%%%0") .. "[^%a]"
+    local best, bt, bd = nil, 4, math.huge
+    for _, p in ipairs(sp:GetDescendants()) do
+        if p:IsA("BasePart") then
+            local n = p.Name:lower()
+            local tier = (n == key and 1) or (n:find(pat) and 2) or (n:find(key, 1, true) and 3) or nil
+            if tier then
                 local d = (p.Position - root.Position).Magnitude
-                if d < bd then best, bd = p, d end
+                if tier < bt or (tier == bt and d < bd) then best, bt, bd = p, tier, d end
             end
         end
     end
-    if best then return best.CFrame end
-    local pos = ISLAND_POS[name]
-    return pos and CFrame.new(pos) or nil
+    return best and best.CFrame or nil
 end
+
+local warned = {}
+local function dumpSpawns(name) -- in tên spawn mẫu ra console để biết game đặt tên kiểu gì
+    if warned[name] then return end
+    warned[name] = true
+    local wo = workspace:FindFirstChild("_WorldOrigin")
+    local sp = wo and wo:FindFirstChild("EnemySpawns")
+    if not sp then warn("MINHLONG: _WorldOrigin.EnemySpawns not found") return end
+    local names, n = {}, 0
+    for _, p in ipairs(sp:GetDescendants()) do
+        n += 1
+        if n <= 8 then names[#names + 1] = p.Name end
+    end
+    warn("MINHLONG: no spawn for '" .. name .. "'; EnemySpawns has " .. n .. " items, e.g. " .. table.concat(names, " | "))
+end
+
 local function equipMelee()
     local _, char = getRoot()
     if not char then return end
@@ -175,6 +220,7 @@ local function equipMelee()
     if any then hum:EquipTool(any) end
     return any
 end
+
 -- force = true: bay không cần State.Farm (dùng cho Teleport)
 local function goTo(cf, force)
     local root = getRoot()
@@ -183,11 +229,14 @@ local function goTo(cf, force)
     if dist <= 60 then root.CFrame = cf return end
     local t = dist / FARM_SPEED
     local tw = TweenService:Create(root, TweenInfo.new(t, Enum.EasingStyle.Linear), {CFrame = cf})
+    local done = false
+    local con = tw.Completed:Connect(function() done = true end)
     tw:Play()
     local el = 0
-    while el < t + 0.2 and (force or State.Farm) and tw.PlaybackState == Enum.PlaybackState.Playing do
+    while not done and el < t + 1 and (force or State.Farm) do
         el += task.wait()
     end
+    con:Disconnect()
     tw:Cancel()
 end
 local function tp(cf)
@@ -283,13 +332,14 @@ task.spawn(function()
 end)
 
 -- AUTO FARM LEVEL + AUTO NEXT ISLAND
--- đủ level cho dòng quest kế tiếp -> bỏ quest cũ, bay tới spawn mob mới, nhận quest, farm
 task.spawn(function()
     local curEntry
+    local lastTry = 0
     while true do
         task.wait(0.1)
         if not State.Farm then
-            curEntry, farmNote = nil, ""
+            curEntry = nil
+            farmNote = ""
             continue
         end
         local root = getRoot()
@@ -298,30 +348,33 @@ task.spawn(function()
         local e = getEntry(getLevel())
         if curEntry and e ~= curEntry and not State.AutoIsland then e = curEntry end
 
-        if e ~= curEntry then -- chuyển sang quest/đảo mới
+        if e ~= curEntry then -- bắt đầu farm hoặc đủ level sang đảo mới
             farmNote = "-> " .. e[2]
-            if State.Quest and questActive() then
-                abandonQuest()
-                task.wait(0.3)
-            end
             local npc = QUEST_NPC[e[3]]
-            local dest
-            if npc then
-                dest = CFrame.new(npc + Vector3.new(0, 5, 0))
-            else
+            local dest = npc and CFrame.new(npc + Vector3.new(0, 5, 0))
+            if not dest then
                 local sp = findSpawn(e[2], root)
                 dest = sp and sp * CFrame.new(0, HOVER_Y, 0)
             end
-            if dest then goTo(dest) end
+            if dest then goTo(dest) else dumpSpawns(e[2]) end
             if not State.Farm then continue end
             curEntry = e
             if State.Quest then
-                startQuest(e)
-                task.wait(0.4)
+                if questActive() and not questMatches(e[2]) then
+                    abandonQuest()
+                    task.wait(0.3)
+                end
+                if not questActive() then
+                    lastTry = os.clock()
+                    startQuest(e)
+                    task.wait(0.4)
+                end
             end
         end
 
-        if State.Quest and not questActive() then -- quest xong thì nhận lại
+        -- quest xong thì nhận lại, tối đa 1 lần / 3 giây để khỏi spam remote
+        if State.Quest and not questActive() and os.clock() - lastTry > 3 then
+            lastTry = os.clock()
             local npc = QUEST_NPC[e[3]]
             if npc then goTo(CFrame.new(npc + Vector3.new(0, 5, 0))) end
             startQuest(e)
@@ -346,7 +399,8 @@ task.spawn(function()
                 farmNote = "wait spawn"
                 goTo(dest * CFrame.new(0, HOVER_Y, 0))
             else
-                farmNote = "no spawn: fill ISLAND_POS"
+                farmNote = "no spawn: Save Spot Here"
+                dumpSpawns(e[2])
                 task.wait(1)
             end
         end
@@ -415,7 +469,7 @@ task.spawn(function()
     end
 end)
 
--- UI: khung ngang gọn, tab dọc bên trái, nội dung cuộn bên phải
+-- UI
 local C = {
     bg = Color3.fromRGB(13, 20, 34),
     side = Color3.fromRGB(18, 29, 48),
@@ -461,7 +515,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.fromOffset(120, 34)
 title.Position = UDim2.fromOffset(12, 0)
 title.BackgroundTransparency = 1
-title.Text = "MINHLONG V4.3"
+title.Text = "MINHLONG V4.4"
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.TextColor3 = Color3.fromRGB(75, 180, 255)
 title.TextSize = 15
@@ -659,6 +713,27 @@ showTab = function(tab)
         makeToggle("Fast Attack", "Fast")
         makeToggle("Auto Attack", "Attack")
         makeToggle("Fly Above Mob", "Fly")
+        makeAction("Fly To Farm Island", function()
+            local r = getRoot()
+            if not r then return end
+            local e = getEntry(getLevel())
+            local cf = findSpawn(e[2], r)
+            if cf then
+                farmNote = "fly -> " .. e[2]
+                tp(cf * CFrame.new(0, HOVER_Y, 0))
+            else
+                farmNote = "no spawn: Save Spot Here"
+                dumpSpawns(e[2])
+            end
+        end)
+        makeAction("Save Spot Here", function()
+            local r = getRoot()
+            if not r then return end
+            local e = getEntry(getLevel())
+            Spots[e[2]] = r.Position
+            saveSpots()
+            farmNote = "saved spot: " .. e[2]
+        end)
     elseif tab == "ESP" then
         makeToggle("ESP Player", "ESPPlayer")
         makeToggle("ESP Fruit", "ESPFruit")
@@ -722,4 +797,4 @@ end)
 
 showTab("Farm")
 setMenu(true)
-print("MINHLONG HUD V4.3 LOADED | sea table:", SEAS[game.PlaceId] and "ok" or "unknown PlaceId -> Sea1")
+print("MINHLONG HUD V4.4 LOADED | sea table:", SEAS[game.PlaceId] and "ok" or "unknown PlaceId -> Sea1")
